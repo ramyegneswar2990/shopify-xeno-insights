@@ -1,0 +1,247 @@
+// Multi-tenant Shopify Data Ingestion & Insights Service Schema
+// This schema supports multiple Shopify stores with data isolation
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// Tenant model for multi-tenancy
+
+model Tenant {
+  id               String   @id @default(cuid())
+  name             String
+  shopifyStoreName String   @unique // e.g., "mystore.myshopify.com"
+  shopifyDomain    String   @unique
+  shopifyApiKey    String?
+  shopifyApiSecret String?
+  accessToken      String?  // Shopify access token
+  webhookSecret    String?
+  isActive         Boolean  @default(true)
+  plan             String   @default("free") // free, pro, enterprise
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  // Relations
+  users         User[]
+  customers     Customer[]
+  products      Product[]
+  orders        Order[]
+  customEvents  CustomEvent[]
+  webhookLogs   WebhookLog[]
+
+  @@map("tenants")
+}
+
+// User model for authentication
+model User {
+  id          String   @id @default(cuid())
+  email       String   @unique
+  password    String
+  firstName   String?
+  lastName    String?
+  role        String   @default("user") // admin, user
+  isActive    Boolean  @default(true)
+  lastLoginAt DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Tenant relationship
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("users")
+}
+
+// Customer model (from Shopify)
+model Customer {
+  id                 String    @id @default(cuid())
+  shopifyCustomerId  String    // Shopify's customer ID
+  email              String?
+  firstName          String?
+  lastName           String?
+  phone              String?
+  acceptsMarketing   Boolean   @default(false)
+  totalSpent         Decimal   @default(0.00)
+  ordersCount        Int       @default(0)
+  state              String?   // enabled, disabled, invited, declined
+  note               String?
+  tags               String?   // Shopify tags (JSON string)
+  addresses          Json?     // JSON array of addresses
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  shopifyCreatedAt   DateTime?
+  shopifyUpdatedAt   DateTime?
+
+  // Tenant relationship
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  // Relations
+  orders Order[]
+
+  @@unique([tenantId, shopifyCustomerId])
+  @@map("customers")
+}
+
+// Product model (from Shopify)
+model Product {
+  id                String    @id @default(cuid())
+  shopifyProductId  String    // Shopify's product ID
+  title             String
+  handle            String?   // URL handle
+  bodyHtml          String?   // Description HTML
+  vendor            String?
+  productType       String?
+  tags              String?   // Shopify tags (JSON string)
+  status            String?   // active, archived, draft
+  publishedScope    String?   // web, global
+  variants          Json?     // JSON array of product variants
+  options           Json?     // JSON array of product options
+  images            Json?     // JSON array of product images
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  shopifyCreatedAt  DateTime?
+  shopifyUpdatedAt  DateTime?
+
+  // Tenant relationship
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  // Relations
+  orderItems OrderItem[]
+
+  @@unique([tenantId, shopifyProductId])
+  @@map("products")
+}
+
+// Order model (from Shopify)
+model Order {
+  id                   String      @id @default(cuid())
+  shopifyOrderId       String      // Shopify's order ID
+  orderNumber          String?     // Human-readable order number
+  email                String?
+  phone                String?
+  name                 String?     // Customer name at time of order
+  currency             String      @default("USD")
+  currentSubtotalPrice Decimal     @default(0.00)
+  currentTotalPrice    Decimal     @default(0.00)
+  currentTotalTax      Decimal     @default(0.00)
+  subtotalPrice        Decimal     @default(0.00)
+  totalPrice           Decimal     @default(0.00)
+  totalTax             Decimal     @default(0.00)
+  totalDiscounts       Decimal     @default(0.00)
+  financialStatus      String?     // pending, authorized, partially_paid, paid, partially_refunded, refunded, voided
+  fulfillmentStatus    String?     // fulfilled, null, partial, restocked
+  tags                 String?     // Order tags (JSON string)
+  note                 String?
+  billingAddress       Json?
+  shippingAddress      Json?
+  shippingLines        Json?       // Shipping method details
+  taxLines             Json?       // Tax details
+  discountCodes        Json?       // Applied discount codes
+  processedAt          DateTime?
+  cancelledAt          DateTime?
+  closedAt             DateTime?
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+  shopifyCreatedAt     DateTime?
+  shopifyUpdatedAt     DateTime?
+
+  // Relationships
+  tenantId   String
+  tenant     Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id])
+
+  // Relations
+  orderItems OrderItem[]
+
+  @@unique([tenantId, shopifyOrderId])
+  @@map("orders")
+}
+
+// Order items (line items from Shopify orders)
+model OrderItem {
+  id                String  @id @default(cuid())
+  shopifyLineItemId String? // Shopify's line item ID
+  title             String
+  quantity          Int
+  price             Decimal
+  totalDiscount     Decimal @default(0.00)
+  sku               String?
+  vendor            String?
+  productExists     Boolean @default(true)
+  fulfillableQuantity Int   @default(0)
+  fulfillmentService String?
+  fulfillmentStatus String?
+  giftCard          Boolean @default(false)
+  requiresShipping  Boolean @default(true)
+  taxable           Boolean @default(true)
+  taxLines          Json?   // Tax details for this item
+  properties        Json?   // Custom properties
+
+  // Relationships
+  orderId   String
+  order     Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId String?
+  product   Product? @relation(fields: [productId], references: [id])
+
+  @@map("order_items")
+}
+
+// Custom events (cart abandoned, checkout started, etc.)
+model CustomEvent {
+  id          String   @id @default(cuid())
+  eventType   String   // cart_abandoned, checkout_started, product_viewed, etc.
+  eventData   Json     // Event-specific data
+  customerId  String?  // Associated customer if applicable
+  sessionId   String?  // Session identifier
+  userAgent   String?
+  ipAddress   String?
+  referrer    String?
+  createdAt   DateTime @default(now())
+
+  // Tenant relationship
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("custom_events")
+}
+
+// Webhook logs for debugging and monitoring
+model WebhookLog {
+  id          String   @id @default(cuid())
+  webhookType String   // orders/create, orders/updated, etc.
+  payload     Json     // Original webhook payload
+  processed   Boolean  @default(false)
+  error       String?
+  processedAt DateTime?
+  createdAt   DateTime @default(now())
+
+  // Tenant relationship
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("webhook_logs")
+}
+
+// Data sync status tracking
+model SyncStatus {
+  id          String   @id @default(cuid())
+  tenantId    String   @unique
+  lastCustomerSync DateTime?
+  lastProductSync  DateTime?
+  lastOrderSync    DateTime?
+  syncInProgress   Boolean  @default(false)
+  lastSyncError    String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@map("sync_status")
+}
